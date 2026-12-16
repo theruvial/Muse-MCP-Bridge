@@ -9,7 +9,7 @@ Tailscale Serve puts tailnet-only HTTPS in front, Muse authenticates with a
 bearer token held in its secure vault, read-only tools run immediately, and
 anything that changes state waits for an approval dialog on that PC itself.
 
-Setup, API reference, security model and troubleshooting: [HTTP_BRIDGE.md](HTTP_BRIDGE.md).
+New here? Start with the step-by-step [SETUP.md](SETUP.md) (Tailscale, adding Muse, the bridge, Unity). API reference, security model and troubleshooting: [HTTP_BRIDGE.md](HTTP_BRIDGE.md).
 
 The Muse-side client lives in `client/bridge_client.py` and is installed as a
 Muse custom connector (`custom.muse-mcp-bridge`); it is not run on your PC.
