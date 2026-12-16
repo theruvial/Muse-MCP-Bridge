@@ -92,6 +92,8 @@ All endpoints except `GET /health` require `Authorization: Bearer <token>`.
 | GET | `/v1/servers/{name}/tools` | tools with `description`, `input_schema`, `read_only`; connects the server if needed |
 | POST | `/v1/servers/{name}/call` | read-only: `200 {"ok", "content", "error", "images"?}`. Non-read-only: `202 {"approval_id", "status": "pending", "expires_in_seconds"}` and a dialog appears on the PC |
 | GET | `/v1/approvals/{id}` | `status`: `pending` / `running` / `done` / `denied` / `expired`, plus `result` and deny `reason` |
+| POST | `/v1/approvals/{id}/approve` | chat-side approval (approval_mode `chat`/`both` only; 403 in `dialog` mode). Body: `{"allow_session": bool}` |
+| POST | `/v1/approvals/{id}/deny` | chat-side denial. Body: `{"reason": "..."}` |
 
 Errors are JSON `{"ok": false, "error": "..."}`: 401 bad/missing token, 404
 unknown server or approval, 400 unknown tool or non-object `arguments`,
@@ -124,6 +126,24 @@ allowances are per (server, tool), memory-only, and reset when the bridge
 restarts. No click within `approval_timeout_seconds` (default 300) means
 denied/expired — a late Approve after the deadline does not execute.
 Dialogs queue one at a time.
+
+### Approval modes
+
+`approval_mode` in `config/bridge.local.json` (default `"dialog"`):
+
+- `"dialog"` — as above; the decision happens only on this PC, so Muse
+  cannot approve its own calls. Chat-side decision endpoints return 403.
+- `"chat"` — no dialog. Muse shows you the exact call in chat, you approve
+  or deny there, and Muse relays it via the approve/deny endpoints
+  (`bridge_client.py approve|deny <id>`). Convenient when you are not at
+  the PC, but understand the trade: the bridge now trusts Muse to relay
+  only real decisions you made in chat. The audit log records
+  `decision_source: "chat"` so you can tell the paths apart.
+- `"both"` — dialog and chat race; first decision wins.
+
+In chat mode the flow is: Muse calls the write tool (gets `202` +
+`approval_id`), presents the call to you, waits for your explicit yes/no
+for that exact call, relays it, then polls `GET /v1/approvals/{id}`.
 
 Every request is audit-logged to `logs\bridge-audit.jsonl` (gitignored):
 timestamp, server, tool, decision (`auto_read_only`, `session_allowed`,

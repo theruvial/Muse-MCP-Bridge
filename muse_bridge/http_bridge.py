@@ -67,6 +67,12 @@ class BridgeSettings:
     approval_timeout_seconds: float = 300.0
     connect_timeout_seconds: float = 60.0
     call_timeout_seconds: float = 600.0
+    #: "dialog" (default): approval dialog on this PC only, Muse cannot
+    #: approve its own calls. "chat": no dialog; the decision arrives via
+    #: POST /v1/approvals/{id}/approve|deny, i.e. Muse asks the user in chat
+    #: and relays their answer — convenient, but the bridge then trusts Muse
+    #: to only relay real user decisions. "both": whichever decides first.
+    approval_mode: str = "dialog"
     token: str = ""
     #: Where a generated token was written (for the one-time console print).
     token_written_to: Path | None = None
@@ -99,7 +105,12 @@ def load_settings(
         connect_timeout_seconds=float(local.get("connect_timeout_seconds", 60)),
         call_timeout_seconds=float(local.get("call_timeout_seconds", 600)),
         audit_log=Path(local.get("audit_log", REPO_ROOT / "logs" / "bridge-audit.jsonl")),
+        approval_mode=str(local.get("approval_mode", "dialog")).lower(),
     )
+    if settings.approval_mode not in ("dialog", "chat", "both"):
+        raise ValueError(
+            f'approval_mode must be "dialog", "chat" or "both", got {settings.approval_mode!r}'
+        )
 
     token = environ.get(TOKEN_ENV) or local.get("token") or ""
     if not token:
@@ -183,6 +194,21 @@ class PendingApproval:
     status: str = "pending"  # pending | running | done | denied | expired
     result: dict[str, Any] | None = None
     reason: str | None = None
+    decision: ApprovalDecision | None = None
+    decision_source: str | None = None
+    _decision_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    _decision_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def decide(self, decision: ApprovalDecision, source: str) -> bool:
+        """Record the first decision; later ones lose. Returns True if this
+        call was the deciding one."""
+        with self._decision_lock:
+            if self.decision is not None or self.status != "pending":
+                return False
+            self.decision = decision
+            self.decision_source = source
+        self._decision_event.set()
+        return True
 
     def public(self) -> dict[str, Any]:
         remaining = max(0.0, self.expires_at_monotonic - time.monotonic())
@@ -642,6 +668,33 @@ class Bridge:
             "expires_in_seconds": self.settings.approval_timeout_seconds,
         }
 
+    def decide_approval(
+        self,
+        approval_id: str,
+        approved: bool,
+        reason: str | None = None,
+        allow_session: bool = False,
+    ) -> dict[str, Any]:
+        """Relay a chat-side decision (approval_mode chat/both only)."""
+        if self.settings.approval_mode == "dialog":
+            raise BridgeError(
+                403,
+                "approval_mode is 'dialog'; decisions happen on this PC only. "
+                "Set approval_mode to 'chat' or 'both' in bridge.local.json to "
+                "allow chat-side decisions.",
+            )
+        with self._approvals_lock:
+            pending = self._approvals.get(approval_id)
+        if pending is None:
+            raise BridgeError(404, f"unknown approval {approval_id!r}")
+        if time.monotonic() > pending.expires_at_monotonic:
+            raise BridgeError(409, "approval already expired")
+        if not pending.decide(
+            ApprovalDecision(approved, reason, allow_session), source="chat"
+        ):
+            raise BridgeError(409, f"approval already decided ({pending.status})")
+        return pending.public()
+
     def get_approval(self, approval_id: str) -> dict[str, Any]:
         with self._approvals_lock:
             pending = self._approvals.get(approval_id)
@@ -694,10 +747,29 @@ class Bridge:
             arguments=pending.arguments,
             expires_at_monotonic=pending.expires_at_monotonic,
         )
-        try:
-            decision = self.approver(request, self.settings.approval_timeout_seconds)
-        except Exception as e:  # an approver bug must fail closed, not hang
-            decision = ApprovalDecision(False, f"approver failed: {type(e).__name__}: {e}")
+        mode = self.settings.approval_mode
+        if mode == "both":
+            # Dialog races the chat decision; first to decide wins.
+            def _dialog() -> None:
+                try:
+                    d = self.approver(request, self.settings.approval_timeout_seconds)
+                except Exception as e:
+                    d = ApprovalDecision(False, f"approver failed: {type(e).__name__}: {e}")
+                pending.decide(d, source="dialog")
+
+            threading.Thread(target=_dialog, daemon=True).start()
+        if mode in ("chat", "both"):
+            remaining = max(0.0, pending.expires_at_monotonic - time.monotonic())
+            if pending._decision_event.wait(timeout=remaining) and pending.decision:
+                decision = pending.decision
+            else:
+                decision = ApprovalDecision(False, "approval timed out", timed_out=True)
+        else:
+            try:
+                decision = self.approver(request, self.settings.approval_timeout_seconds)
+            except Exception as e:  # an approver bug must fail closed, not hang
+                decision = ApprovalDecision(False, f"approver failed: {type(e).__name__}: {e}")
+            pending.decide(decision, source="dialog")
 
         if decision.timed_out or time.monotonic() > pending.expires_at_monotonic:
             # A late Approve click after the deadline does not execute.
@@ -711,6 +783,7 @@ class Bridge:
                 tool=pending.tool,
                 read_only=False,
                 decision="expired",
+                decision_source=pending.decision_source,
                 approval_id=pending.approval_id,
                 **_args_fingerprint(pending.arguments),
             )
@@ -724,6 +797,7 @@ class Bridge:
                 tool=pending.tool,
                 read_only=False,
                 decision="denied",
+                decision_source=pending.decision_source,
                 reason=pending.reason,
                 approval_id=pending.approval_id,
                 **_args_fingerprint(pending.arguments),
@@ -819,6 +893,22 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
                     return self._send(status, payload)
                 if method == "GET" and len(parts) == 3 and parts[:2] == ["v1", "approvals"]:
                     return self._send(200, bridge.get_approval(parts[2]))
+                if (
+                    method == "POST"
+                    and len(parts) == 4
+                    and parts[:2] == ["v1", "approvals"]
+                    and parts[3] in ("approve", "deny")
+                ):
+                    body = self._read_json_body()
+                    return self._send(
+                        200,
+                        bridge.decide_approval(
+                            parts[2],
+                            approved=parts[3] == "approve",
+                            reason=body.get("reason") if isinstance(body.get("reason"), str) else None,
+                            allow_session=bool(body.get("allow_session")),
+                        ),
+                    )
                 return self._send(
                     404, {"ok": False, "error": f"no route for {method} {path}"}
                 )

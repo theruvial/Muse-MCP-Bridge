@@ -44,6 +44,30 @@ class FakeApprover:
         return self.decision
 
 
+def make_env(tmp_path, approval_mode="dialog"):
+    state_file = tmp_path / "fake-state.txt"
+    servers = {
+        "fake": ServerConfig(
+            command=sys.executable,
+            args=[str(FAKE_SERVER)],
+            env={"FAKE_MCP_STATE": str(state_file)},
+            read_only_tools={"config_readonly"},
+        )
+    }
+    settings = BridgeSettings(
+        host="127.0.0.1", port=0, token=TOKEN,
+        approval_timeout_seconds=30,
+        approval_mode=approval_mode,
+        audit_log=tmp_path / "logs" / "bridge-audit.jsonl",
+    )
+    approver = FakeApprover()
+    bridge = Bridge(settings, servers, approver=approver)
+    httpd = build_server(bridge)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    return base, approver, state_file, settings, httpd, bridge
+
+
 @pytest.fixture()
 def bridge_env(tmp_path):
     state_file = tmp_path / "fake-state.txt"
@@ -283,3 +307,46 @@ def test_load_settings_generates_and_reuses_token(tmp_path):
 
     env = load_settings(tmp_path, environ={"MUSE_BRIDGE_TOKEN": "from-env"})
     assert env.token == "from-env"
+
+
+def test_chat_approval_mode_approve_and_deny(tmp_path):
+    base, approver, state_file, settings, httpd, bridge = make_env(tmp_path, "chat")
+    try:
+        status, payload = request(base, "POST", "/v1/servers/fake/call",
+                                  {"tool": "write_thing", "arguments": {"value": "hi"}})
+        assert status == 202
+        aid = payload["approval_id"]
+        # No dialog in chat mode.
+        assert approver.calls == []
+        status, _ = request(base, "POST", f"/v1/approvals/{aid}/approve", {})
+        assert status == 200
+        done = poll_approval(base, aid)
+        assert done["status"] == "done"
+        # Second decision loses.
+        status, _ = request(base, "POST", f"/v1/approvals/{aid}/deny", {})
+        assert status == 409
+
+        status, payload = request(base, "POST", "/v1/servers/fake/call",
+                                  {"tool": "write_thing", "arguments": {"value": "no"}})
+        aid2 = payload["approval_id"]
+        status, _ = request(base, "POST", f"/v1/approvals/{aid2}/deny",
+                            {"reason": "not now"})
+        assert status == 200
+        denied = poll_approval(base, aid2)
+        assert denied["status"] == "denied"
+        assert denied["reason"] == "not now"
+    finally:
+        httpd.shutdown(); httpd.server_close(); bridge.shutdown()
+
+
+def test_dialog_mode_refuses_chat_decisions(bridge_env):
+    base, approver, state_file, settings = bridge_env
+    approver.block = True
+    status, payload = request(base, "POST", "/v1/servers/fake/call",
+                              {"tool": "write_thing", "arguments": {"value": "hi"}})
+    assert status == 202
+    aid = payload["approval_id"]
+    status, payload = request(base, "POST", f"/v1/approvals/{aid}/approve", {})
+    assert status == 403
+    approver.release.set()
+    assert poll_approval(base, aid)["status"] == "done"

@@ -103,6 +103,17 @@ def main(argv: list[str] | None = None) -> int:
     call.add_argument("--wait", action="store_true", help="poll approval to completion")
     call.add_argument("--wait-timeout", type=float, default=900.0)
     call.add_argument("--images-dir", default=None)
+    approval = sub.add_parser("approval", help="show one approval's status/result")
+    approval.add_argument("approval_id")
+    approve = sub.add_parser(
+        "approve", help="relay the user's chat approval (approval_mode chat/both). "
+        "Only after the user explicitly approved this exact call in chat.")
+    approve.add_argument("approval_id")
+    approve.add_argument("--session", action="store_true",
+                         help="also allow this tool for the bridge session")
+    deny = sub.add_parser("deny", help="relay the user's chat denial")
+    deny.add_argument("approval_id")
+    deny.add_argument("reason", nargs="?", default=None)
     args = parser.parse_args(argv)
 
     if args.command == "health":
@@ -111,6 +122,16 @@ def main(argv: list[str] | None = None) -> int:
         status, payload = _request("GET", "/v1/servers")
     elif args.command == "tools":
         status, payload = _request("GET", f"/v1/servers/{args.server}/tools")
+    elif args.command == "approval":
+        status, payload = _request("GET", f"/v1/approvals/{args.approval_id}")
+    elif args.command == "approve":
+        status, payload = _request(
+            "POST", f"/v1/approvals/{args.approval_id}/approve",
+            {"allow_session": args.session})
+    elif args.command == "deny":
+        status, payload = _request(
+            "POST", f"/v1/approvals/{args.approval_id}/deny",
+            {"reason": args.reason} if args.reason else {})
     else:
         try:
             arguments = json.loads(args.arguments)

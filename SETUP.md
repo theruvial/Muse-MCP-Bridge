@@ -173,7 +173,7 @@ freely and propose Editor changes that only happen when you approve them.
 | `health` times out | Bridge not running, or Serve mapping missing. `tailscale serve status` on the PC; `curl http://127.0.0.1:13387/health` locally. |
 | 401 from the bridge | Token mismatch: the vault token and `MUSE_BRIDGE_TOKEN` differ. Re-enter via a fresh secure entry card; restart the bridge after changing its env. |
 | `tools unity` errors / hangs | Editor not open, project not loaded, or relay path wrong. Open the project, confirm `relay_win.exe` exists, restart the bridge. |
-| Approval dialog never appears | Bridge running in a session without a desktop (service/SSH), or the tool was marked read-only. Run the bridge in your logged-in desktop session; check `read_only_tools`. |
+| Approval dialog never appears | Bridge running in a session without a desktop (service/SSH), the tool was marked read-only, or `approval_mode` is `"chat"` (decisions happen in Muse instead — see HTTP_BRIDGE.md "Approval modes"). |
 | Write tool "timed out" | Dialog auto-denies after its countdown. That is fail-closed by design; ask Muse to retry and approve promptly. |
 | Long tool call killed at 600s | The bridge's `call_timeout_seconds` default. Design long-running tools to return a still-running status and let Muse poll. |
 
