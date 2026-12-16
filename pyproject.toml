@@ -1,0 +1,17 @@
+[project]
+name = "muse-mcp-bridge"
+version = "0.1.0"
+description = "Headless HTTP bridge exposing local stdio MCP servers (Unity relay first) to Muse over Tailscale, with approval gating for write tools."
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.3,<3",  # 2.x uses snake_case model fields (input_schema, is_error, ...)
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+muse-http-bridge = "muse_bridge.http_bridge:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

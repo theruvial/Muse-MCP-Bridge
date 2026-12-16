@@ -1,0 +1,15 @@
+{
+  "unity": {
+    "command": "auto",
+    "args": ["--mcp"],
+    "env": {},
+    "read_only_tools": [
+      "Unity_GetConsoleLogs",
+      "Unity_Camera_Capture",
+      "Unity_SceneView_Capture2DScene",
+      "Unity_SceneView_CaptureMultiAngleSceneView",
+      "Unity_AssetGeneration_GetModels"
+    ]
+  }
+}
+
