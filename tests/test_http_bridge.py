@@ -128,7 +128,8 @@ def test_health_needs_no_auth(bridge_env):
     base, _approver, _state, _settings = bridge_env
     status, payload = request(base, "GET", "/health", token=None)
     assert status == 200
-    assert payload == {"ok": True, "servers": ["fake"]}
+    assert payload == {"ok": True, "servers": ["fake"], "approval_mode": "dialog",
+                       "allow_all_remaining_seconds": 0}
 
 
 def test_unauthorized_without_or_with_wrong_token(bridge_env):
@@ -350,3 +351,40 @@ def test_dialog_mode_refuses_chat_decisions(bridge_env):
     assert status == 403
     approver.release.set()
     assert poll_approval(base, aid)["status"] == "done"
+
+
+def test_allow_all_window_and_session_allow(tmp_path):
+    base, approver, state_file, settings, httpd, bridge = make_env(tmp_path, "chat")
+    try:
+        # Approve with allow-all for 5 hours: this call runs, later writes
+        # execute immediately with no approval round-trip.
+        status, payload = request(base, "POST", "/v1/servers/fake/call",
+                                  {"tool": "write_thing", "arguments": {"value": "a"}})
+        aid = payload["approval_id"]
+        status, _ = request(base, "POST", f"/v1/approvals/{aid}/approve",
+                            {"allow_all_hours": 5})
+        assert status == 200
+        assert poll_approval(base, aid)["status"] == "done"
+        status, payload = request(base, "GET", "/health", token=None)
+        assert payload["allow_all_remaining_seconds"] > 4 * 3600
+        status, payload = request(base, "POST", "/v1/servers/fake/call",
+                                  {"tool": "write_thing", "arguments": {"value": "b"}})
+        assert status == 200  # executed immediately, no 202
+
+        # Revoke: writes need approval again. Session-allow then covers
+        # this tool for the rest of the bridge session.
+        status, _ = request(base, "POST", "/v1/allow-all", {"hours": 0})
+        assert status == 200
+        status, payload = request(base, "POST", "/v1/servers/fake/call",
+                                  {"tool": "write_thing", "arguments": {"value": "c"}})
+        assert status == 202
+        aid = payload["approval_id"]
+        status, _ = request(base, "POST", f"/v1/approvals/{aid}/approve",
+                            {"allow_session": True})
+        assert status == 200
+        assert poll_approval(base, aid)["status"] == "done"
+        status, payload = request(base, "POST", "/v1/servers/fake/call",
+                                  {"tool": "write_thing", "arguments": {"value": "d"}})
+        assert status == 200
+    finally:
+        httpd.shutdown(); httpd.server_close(); bridge.shutdown()

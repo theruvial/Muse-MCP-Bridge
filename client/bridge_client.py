@@ -110,7 +110,13 @@ def main(argv: list[str] | None = None) -> int:
         "Only after the user explicitly approved this exact call in chat.")
     approve.add_argument("approval_id")
     approve.add_argument("--session", action="store_true",
-                         help="also allow this tool for the bridge session")
+                         help="also allow this tool for the bridge session (always allow)")
+    approve.add_argument("--allow-all-hours", type=float, default=None,
+                         help="also allow ALL write commands for this many hours")
+    allow_all = sub.add_parser(
+        "allow-all", help="allow all write commands for N hours (0 revokes). "
+        "Only on the user's explicit instruction in chat.")
+    allow_all.add_argument("hours", type=float)
     deny = sub.add_parser("deny", help="relay the user's chat denial")
     deny.add_argument("approval_id")
     deny.add_argument("reason", nargs="?", default=None)
@@ -125,9 +131,13 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "approval":
         status, payload = _request("GET", f"/v1/approvals/{args.approval_id}")
     elif args.command == "approve":
+        body = {"allow_session": args.session}
+        if args.allow_all_hours:
+            body["allow_all_hours"] = args.allow_all_hours
         status, payload = _request(
-            "POST", f"/v1/approvals/{args.approval_id}/approve",
-            {"allow_session": args.session})
+            "POST", f"/v1/approvals/{args.approval_id}/approve", body)
+    elif args.command == "allow-all":
+        status, payload = _request("POST", "/v1/allow-all", {"hours": args.hours})
     elif args.command == "deny":
         status, payload = _request(
             "POST", f"/v1/approvals/{args.approval_id}/deny",

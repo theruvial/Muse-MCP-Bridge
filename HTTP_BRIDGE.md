@@ -94,6 +94,7 @@ All endpoints except `GET /health` require `Authorization: Bearer <token>`.
 | GET | `/v1/approvals/{id}` | `status`: `pending` / `running` / `done` / `denied` / `expired`, plus `result` and deny `reason` |
 | POST | `/v1/approvals/{id}/approve` | chat-side approval (approval_mode `chat`/`both` only; 403 in `dialog` mode). Body: `{"allow_session": bool}` |
 | POST | `/v1/approvals/{id}/deny` | chat-side denial. Body: `{"reason": "..."}` |
+| POST | `/v1/allow-all` | open/close the allow-all-writes window (chat/both only). Body: `{"hours": 5}`; `0` revokes, max 24 |
 
 Errors are JSON `{"ok": false, "error": "..."}`: 401 bad/missing token, 404
 unknown server or approval, 400 unknown tool or non-object `arguments`,
@@ -144,6 +145,14 @@ Dialogs queue one at a time.
 In chat mode the flow is: Muse calls the write tool (gets `202` +
 `approval_id`), presents the call to you, waits for your explicit yes/no
 for that exact call, relays it, then polls `GET /v1/approvals/{id}`.
+
+The chat approval card offers four choices: **Approve** (this call),
+**Always allow** (this tool for the bridge session, `allow_session`),
+**Allow all commands for 5 hours** (`allow_all_hours: 5` — every write
+auto-executes until the window closes; revoke any time with
+`bridge_client.py allow-all 0`, and `GET /health` shows the remaining
+window), and **Deny**. Allow-all is audited (`allow_all_window_set`, and
+each auto-executed call logs `decision: "allow_all_window"`).
 
 Every request is audit-logged to `logs\bridge-audit.jsonl` (gitignored):
 timestamp, server, tool, decision (`auto_read_only`, `session_allowed`,

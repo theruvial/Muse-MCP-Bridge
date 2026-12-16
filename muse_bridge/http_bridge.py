@@ -597,6 +597,9 @@ class Bridge:
         self._approvals_lock = threading.Lock()
         #: (server, tool) pairs the user allowed for this bridge session.
         self._session_allowed: set[tuple[str, str]] = set()
+        #: While monotonic time is before this, every write auto-executes
+        #: (user-granted window, e.g. "allow all commands for 5 hours").
+        self._allow_all_until: float = 0.0
 
     def shutdown(self) -> None:
         self.manager.shutdown()
@@ -604,7 +607,13 @@ class Bridge:
     # -- endpoints ----------------------------------------------------------
 
     def health(self) -> dict[str, Any]:
-        return {"ok": True, "servers": self.manager.server_names()}
+        remaining = max(0.0, self._allow_all_until - time.monotonic())
+        return {
+            "ok": True,
+            "servers": self.manager.server_names(),
+            "approval_mode": self.settings.approval_mode,
+            "allow_all_remaining_seconds": round(remaining),
+        }
 
     def list_servers(self) -> list[dict[str, Any]]:
         return self.manager.describe()
@@ -633,8 +642,13 @@ class Bridge:
                 400, f"unknown tool {tool!r} on server {server!r}; known: {sorted(tools)}"
             )
 
-        if info.read_only or (server, tool) in self._session_allowed:
-            decision = "auto_read_only" if info.read_only else "session_allowed"
+        if info.read_only or (server, tool) in self._session_allowed or \
+                time.monotonic() < self._allow_all_until:
+            decision = (
+                "auto_read_only" if info.read_only
+                else "session_allowed" if (server, tool) in self._session_allowed
+                else "allow_all_window"
+            )
             payload = self._execute(server, tool, arguments, info.read_only, decision)
             return 200, payload
 
@@ -674,6 +688,7 @@ class Bridge:
         approved: bool,
         reason: str | None = None,
         allow_session: bool = False,
+        allow_all_hours: float | None = None,
     ) -> dict[str, Any]:
         """Relay a chat-side decision (approval_mode chat/both only)."""
         if self.settings.approval_mode == "dialog":
@@ -693,7 +708,31 @@ class Bridge:
             ApprovalDecision(approved, reason, allow_session), source="chat"
         ):
             raise BridgeError(409, f"approval already decided ({pending.status})")
+        if approved and allow_all_hours:
+            self.set_allow_all(allow_all_hours)
         return pending.public()
+
+    def set_allow_all(self, hours: float) -> dict[str, Any]:
+        """Open (or close, with hours=0) the allow-all-writes window."""
+        if self.settings.approval_mode == "dialog":
+            raise BridgeError(
+                403,
+                "approval_mode is 'dialog'; allow-all windows are a chat-side "
+                "grant. Set approval_mode to 'chat' or 'both' first.",
+            )
+        try:
+            hours = float(hours)
+        except (TypeError, ValueError):
+            raise BridgeError(400, '"hours" must be a number') from None
+        if not 0 <= hours <= 24:
+            raise BridgeError(400, '"hours" must be between 0 and 24')
+        self._allow_all_until = time.monotonic() + hours * 3600 if hours else 0.0
+        self.audit.write(
+            "allow_all_window_set", hours=hours,
+            decision_source="chat",
+        )
+        return {"allow_all_hours": hours,
+                "allow_all_until_in_seconds": round(hours * 3600)}
 
     def get_approval(self, approval_id: str) -> dict[str, Any]:
         with self._approvals_lock:
@@ -907,8 +946,12 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
                             approved=parts[3] == "approve",
                             reason=body.get("reason") if isinstance(body.get("reason"), str) else None,
                             allow_session=bool(body.get("allow_session")),
+                            allow_all_hours=body.get("allow_all_hours"),
                         ),
                     )
+                if method == "POST" and parts == ["v1", "allow-all"]:
+                    body = self._read_json_body()
+                    return self._send(200, bridge.set_allow_all(body.get("hours", 0)))
                 return self._send(
                     404, {"ok": False, "error": f"no route for {method} {path}"}
                 )
